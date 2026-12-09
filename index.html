@@ -51,6 +51,131 @@ const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const fmt = v => v >= 1000 ? (v / 1000).toFixed(1) + 'K' : String(Math.max(0, Math.ceil(v)));
 try { document.fonts.load('40px "Lilita One"'); document.fonts.load('600 20px "Chakra Petch"'); } catch (e) {}
 
+
+/* ---------- audio (procedural WebAudio: sfx + music) ---------- */
+const AU = (() => {
+  let ac = null, master, sfxB, musB, noiseBuf, muted = false, started = false;
+  try { muted = localStorage.getItem('mobrush-mute') === '1'; } catch (e) {}
+  const last = {};
+  const ok = (k, gap) => { const n = performance.now(); if (last[k] && n - last[k] < gap) return false; last[k] = n; return true; };
+  function init() {
+    if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+    try {
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      master = ac.createGain(); master.gain.value = muted ? 0 : .8;
+      const comp = ac.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 5;
+      master.connect(comp); comp.connect(ac.destination);
+      sfxB = ac.createGain(); sfxB.gain.value = .9; sfxB.connect(master);
+      musB = ac.createGain(); musB.gain.value = .32; musB.connect(master);
+      noiseBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
+      const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      started = true;
+    } catch (e) { ac = null; }
+  }
+  const now = () => ac.currentTime;
+  function tone(f, dur, o = {}) {
+    if (!ac || muted) return;
+    const t0 = now() + (o.at || 0), os = ac.createOscillator(), g = ac.createGain();
+    os.type = o.type || 'square'; os.frequency.setValueAtTime(f, t0);
+    if (o.to) os.frequency.exponentialRampToValueAtTime(Math.max(20, o.to), t0 + dur);
+    const v = o.vol == null ? .25 : o.vol;
+    g.gain.setValueAtTime(0.0001, t0); g.gain.linearRampToValueAtTime(v, t0 + (o.atk || .005));
+    g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
+    os.connect(g); g.connect(o.bus || sfxB); os.start(t0); os.stop(t0 + dur + .05);
+  }
+  function noise(dur, o = {}) {
+    if (!ac || muted) return;
+    const t0 = now() + (o.at || 0), s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+    s.buffer = noiseBuf; s.loop = true; f.type = o.ft || 'lowpass';
+    f.frequency.setValueAtTime(o.f || 1200, t0); if (o.fto) f.frequency.exponentialRampToValueAtTime(o.fto, t0 + dur);
+    f.Q.value = o.q || 1;
+    g.gain.setValueAtTime(.0001, t0); g.gain.linearRampToValueAtTime(o.vol || .3, t0 + (o.atk || .005));
+    g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
+    s.connect(f); f.connect(g); g.connect(o.bus || sfxB); s.start(t0, Math.random()); s.stop(t0 + dur + .05);
+  }
+  const sfx = {
+    click() { tone(700, .07, { type: 'triangle', to: 1000, vol: .2 }); },
+    shoot() { if (!ok('shoot', 70)) return; tone(rnd(520, 640), .07, { type: 'square', to: 220, vol: .06 }); noise(.04, { f: 3000, ft: 'highpass', vol: .04 }); },
+    gate(k) { if (!ok('gate', 60)) return; const up = k === 'x' || k === 'add'; tone(up ? 440 : 300, .16, { type: 'triangle', to: up ? 900 : 180, vol: .16 }); },
+    crowd(big) { if (!ok('crowd', 260)) return; // "yay" crowd: band-passed noise swell + chirpy voices
+      noise(.5, { ft: 'bandpass', f: 900, fto: 1500, q: 1.2, vol: big ? .22 : .14, atk: .12 });
+      for (let i = 0; i < (big ? 5 : 3); i++) tone(rnd(380, 720), rnd(.18, .32), { type: 'sawtooth', to: rnd(500, 900), vol: .035, at: rnd(0, .15), atk: .05 }); },
+    pop() { if (!ok('pop', 45)) return; tone(rnd(260, 360), .09, { type: 'square', to: 80, vol: .12 }); noise(.07, { f: 1800, vol: .1 }); },
+    guard() { tone(150, .35, { type: 'sawtooth', to: 40, vol: .3 }); noise(.4, { f: 1600, fto: 200, vol: .35 }); },
+    boom(big) { noise(big ? 1.1 : .6, { f: big ? 1400 : 900, fto: 60, vol: big ? .7 : .5, atk: .003 }); tone(big ? 90 : 120, big ? .8 : .45, { type: 'sine', to: 28, vol: big ? .7 : .5 }); },
+    brute() { sfx.boom(true); tone(220, .5, { type: 'sawtooth', to: 55, vol: .2, at: .05 }); tone(660, .12, { type: 'square', vol: .1, at: .2 }); tone(880, .15, { type: 'square', vol: .1, at: .3 }); },
+    bruteSpawn() { tone(70, .7, { type: 'sawtooth', to: 50, vol: .25, atk: .15 }); tone(75, .7, { type: 'square', to: 55, vol: .1, atk: .15 }); },
+    hit() { tone(180, .22, { type: 'sawtooth', to: 50, vol: .3 }); noise(.2, { f: 700, vol: .35 }); },
+    baseHit() { if (!ok('bh', 90)) return; tone(rnd(900, 1100), .05, { type: 'square', vol: .06 }); noise(.05, { f: 4000, ft: 'highpass', vol: .06 }); },
+    open() { noise(.5, { f: 600, fto: 200, vol: .45 }); tone(110, .5, { type: 'sawtooth', to: 70, vol: .22 }); [0, .1, .2].forEach((a, i) => tone(500 + i * 200, .12, { type: 'triangle', vol: .15, at: .15 + a })); },
+    orb() { [523, 659, 784, 1047].forEach((f, i) => tone(f, .14, { type: 'triangle', vol: .2, at: i * .06 })); },
+    gem() { if (!ok('gem', 70)) return; tone(1320, .12, { type: 'sine', vol: .12 }); tone(1760, .16, { type: 'sine', vol: .1, at: .05 }); },
+    shield() { tone(900, .3, { type: 'sine', to: 300, vol: .25 }); noise(.25, { ft: 'bandpass', f: 2500, vol: .2 }); },
+    overheat() { tone(880, .12, { type: 'square', vol: .12 }); tone(880, .12, { type: 'square', vol: .12, at: .18 }); },
+    revive() { [392, 523, 659, 784].forEach((f, i) => tone(f, .15, { type: 'triangle', vol: .22, at: i * .07 })); },
+    win() { crowdCheer(); [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => { tone(f, .22, { type: 'square', vol: .13, at: i * .11 }); tone(f / 2, .22, { type: 'triangle', vol: .18, at: i * .11 }); }); },
+    lose() { [392, 349, 311, 262].forEach((f, i) => tone(f, .35, { type: 'sawtooth', to: f * .96, vol: .16, at: i * .22 })); noise(.8, { f: 500, fto: 80, vol: .25, at: .1 }); }
+  };
+  function crowdCheer() { for (let i = 0; i < 3; i++) noise(1.1, { ft: 'bandpass', f: 1000 + i * 300, fto: 1800, q: .9, vol: .13, atk: .25, at: i * .18 });
+    for (let i = 0; i < 12; i++) tone(rnd(400, 900), rnd(.2, .4), { type: 'sawtooth', to: rnd(500, 1100), vol: .03, at: rnd(0, .8), atk: .06 }); }
+
+  /* --- music: lookahead step sequencer --- */
+  let mode = 'off', step = 0, nextT = 0, timer = null, intensity = 0;
+  const midi = n => 440 * Math.pow(2, (n - 69) / 12);
+  const PROG = [[45, 52, 57], [41, 48, 53], [48, 55, 60], [43, 50, 55]];   // Am F C G
+  const MEN = [0, 2, 4, 7, 4, 2, 0, 2];
+  function mnote(f, t0, dur, type, vol) {
+    const os = ac.createOscillator(), g = ac.createGain(); os.type = type; os.frequency.value = f;
+    g.gain.setValueAtTime(.0001, t0); g.gain.linearRampToValueAtTime(vol, t0 + .01); g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
+    os.connect(g); g.connect(musB); os.start(t0); os.stop(t0 + dur + .05);
+  }
+  function mnoise(t0, dur, f, vol, ft) {
+    const s = ac.createBufferSource(), fl = ac.createBiquadFilter(), g = ac.createGain();
+    s.buffer = noiseBuf; fl.type = ft; fl.frequency.value = f;
+    g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
+    s.connect(fl); fl.connect(g); g.connect(musB); s.start(t0, Math.random()); s.stop(t0 + dur + .05);
+  }
+  function sched() {
+    if (!ac || mode === 'off') return;
+    const play = mode === 'play', bpm = play ? 138 : 96, sd = 60 / bpm / 4;
+    while (nextT < now() + .25) {
+      const s = step % 16, bar = Math.floor(step / 16) % 4, ch = PROG[bar];
+      if (nextT < now()) nextT = now() + .02;
+      if (!muted) {
+        if (play) {
+          if (s % 4 === 0) { const os = ac.createOscillator(), g = ac.createGain(); os.frequency.setValueAtTime(140, nextT); os.frequency.exponentialRampToValueAtTime(40, nextT + .12);
+            g.gain.setValueAtTime(.9, nextT); g.gain.exponentialRampToValueAtTime(.0001, nextT + .16); os.connect(g); g.connect(musB); os.start(nextT); os.stop(nextT + .2); }
+          if (s % 4 === 2) mnoise(nextT, .04, 7000, .22, 'highpass');
+          if (s === 4 || s === 12) mnoise(nextT, .12, 1800, .3, 'bandpass');
+          if (s % 2 === 0 || s % 4 === 3) mnote(midi(ch[0] - 12), nextT, sd * 1.6, 'sawtooth', .22);
+          mnote(midi(ch[MEN[s % 8] % 3 === 0 ? 2 : 1] + 12 * (MEN[s % 8] > 4 ? 1 : 0)), nextT, sd * .9, 'square', .07 + .04 * intensity);
+          if (s % 8 === 0) mnote(midi(ch[2] + 12), nextT, sd * 7, 'triangle', .09);
+        } else {
+          if (s % 8 === 0) mnote(midi(ch[0] - 12), nextT, sd * 7, 'triangle', .3);
+          if (s % 2 === 0) mnote(midi(ch[(s / 2) % 3] + 12), nextT, sd * 1.8, 'triangle', .11);
+          if (s % 4 === 2) mnoise(nextT, .05, 6000, .08, 'highpass');
+        }
+      }
+      nextT += sd; step++;
+    }
+  }
+  function setMode(m) {
+    if (!ac || m === mode) return; mode = m;
+    if (m === 'off') { if (timer) { clearInterval(timer); timer = null; } return; }
+    step = 0; nextT = now() + .05; if (!timer) timer = setInterval(sched, 60);
+  }
+  function toggle() {
+    init(); muted = !muted;
+    try { localStorage.setItem('mobrush-mute', muted ? '1' : '0'); } catch (e) {}
+    if (ac) master.gain.setTargetAtTime(muted ? 0 : .8, now(), .02);
+    if (!muted) sfx.click();
+  }
+  return {
+    init, sfx, setMode, toggle, get muted() { return muted; }, set intensity(v) { intensity = v; },
+    play(n, a) { if (ac && !muted && sfx[n]) sfx[n](a); }
+  };
+})();
+
 let scale = 1, dpr = 1;
 const bg = document.createElement('canvas');
 
@@ -473,7 +598,7 @@ let kills = 0, brutes = 0, gateCount = 0, pups = 0, levelTime = 0, chal = null, 
 function toastMsg(text, c) { toast = { text, t: 1.6, c: c || '#fff' }; }
 function dropOrb(x, y, type) { orbs.push({ x, y, type: type || UPKEYS[Math.floor(Math.random() * 4)], vy: 100, ph: rnd(0, 6), dead: false }); }
 function collectOrb(o) {
-  const u = UP[o.type]; upg[o.type] = u.d * (1 + .1 * eff.dur); pups++; burst(o.x, o.y, u.c, 14); toastMsg(u.name, u.c);
+  const u = UP[o.type]; upg[o.type] = u.d * (1 + .1 * eff.dur); pups++; AU.play('orb'); burst(o.x, o.y, u.c, 14); toastMsg(u.name, u.c);
 }
 function makeChallenge(n, hp) {
   const D = Math.min(n, 24), kind = ['nohit', 'fast', 'kills', 'brute', 'gates', 'power'][(n * 5 + 1) % 6];
@@ -543,18 +668,19 @@ function pushCap(o, c, rad) {
   if (d < min) { if (d < .001) { ex = 1; ey = 0; d = 1; } o.x = px + ex / d * min; o.y = py + ey / d * min; }
 }
 function explodeCannon() {
-  jamT = 0; stun = 1; ammo = .5; ammoLock = false; shake = .6; firing = false;
+  jamT = 0; stun = 1; ammo = .5; ammoLock = false; shake = .6; firing = false; AU.play('boom', true);
   burst(cx, CANNON_Y - 30, COL.fire, 40); burst(cx, CANNON_Y - 30, '#ffffff', 20); burst(cx, CANNON_Y - 30, COL.gold, 16);
   for (const r of reds) { const dx = r.x - cx, dy = r.y - CANNON_Y; if (dx * dx + dy * dy < 190 * 190) r.hp -= r.brute ? 20 : 99; }
-  if (upg.shield > 0) { upg.shield = 0; toastMsg('SHIELD ABSORBED THE BLAST', COL.good); }
+  if (upg.shield > 0) { upg.shield = 0; toastMsg('SHIELD ABSORBED THE BLAST', COL.good); AU.play('shield'); }
   else {
-    hull -= 1; flash = .25; toastMsg('CANNON EXPLODED!', COL.foe);
+    hull -= 1; flash = .25; toastMsg('CANNON EXPLODED!', COL.foe); AU.play('hit');
     if (hull <= 0) { hull = 0; state = 'dead'; save.gems = gems; persist(); }
   }
 }
 function addGem(x, y) { flyers.push({ x, y, t: 0 }); }
 function applyGate(m, g) {
   m.g |= g.bit; m.vib = .3; g.flash = .3; gatePasses++; gateCount++;
+  AU.play('gate', g.k); if (g.k === 'x' || g.k === 'add') AU.play('crowd', g.n >= 3 || mobs.length > 60);
   const room = Math.max(0, CAP - mobs.length);
   if (g.k === 'x') {
     const c = Math.min(g.n - 1, room), w = m.w * g.n / (c + 1); m.w = w;
@@ -568,12 +694,19 @@ function applyGate(m, g) {
   if (parts.length < 300) burst(m.x, g.y, g.k === 'fire' ? COL.fire : '#bfe6ff', 1);
 }
 function damageBase(d) {
-  L.hp -= d; L.base.hit = .12; dmgAcc += d;
+  L.hp -= d; L.base.hit = .12; dmgAcc += d; AU.play('baseHit');
   while (dmgAcc >= 450) { dmgAcc -= 450; addGem(L.base.x, L.base.y); }
 }
 
 function update(dt) {
-  if (state !== prevState) { if (state === 'dead' || state === 'won') overlayT = .8; prevState = state; }
+  if (state !== prevState) {
+    if (state === 'dead' || state === 'won') overlayT = .8;
+    if (state === 'dead') AU.play('lose');
+    if (prevState === 'dead' && state === 'play') AU.play('revive');
+    prevState = state;
+  }
+  AU.setMode(state === 'play' ? 'play' : state === 'menu' || state === 'shop' ? 'menu' : 'off');
+  AU.intensity = Math.min(1, mobs.length / 80);
   if (overlayT > 0) overlayT -= dt;
   t += dt; shake = Math.max(0, shake - dt); flash = Math.max(0, flash - dt); muzzle = Math.max(0, muzzle - dt); recoil = Math.max(0, recoil - dt * 40);
   if (L.base.hit > 0) L.base.hit -= dt;
@@ -581,7 +714,7 @@ function update(dt) {
   for (const p of parts) { p.l -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= .93; p.vy *= .93; }
   parts = parts.filter(p => p.l > 0);
   for (const f of flyers) f.t += dt / .7;
-  flyers = flyers.filter(f => { if (f.t >= 1) { gems++; return false; } return true; });
+  flyers = flyers.filter(f => { if (f.t >= 1) { gems++; AU.play('gem'); return false; } return true; });
   if (L.wall && L.wall.open && L.wall.t < 1) L.wall.t = Math.min(1, L.wall.t + dt * 1.8);
   if (L.blocks) for (const b of L.blocks) { if (b.open && b.t < 1) b.t = Math.min(1, b.t + dt * 2); if (b.shake > 0) b.shake -= dt; }
   for (const gd of L.guards) if (gd.hit > 0) gd.hit -= dt;
@@ -615,9 +748,9 @@ function update(dt) {
   if (heatNow > .6 && Math.random() < dt * heatNow * 28 && parts.length < 300) parts.push({ x: cx + rnd(-18, 18), y: CANNON_Y - 66, vx: rnd(-12, 12), vy: -rnd(40, 80), l: .8, ml: .8, c: heatNow > .9 ? '#7a7f95' : '#aeb6cc', s: rnd(4, 8) });
   if (trigger && !ammoLock && ammo > 0 && stun <= 0) {
     shotAcc += dt * 5.6 * (1 + .08 * eff.rate) * (upg.rapid > 0 ? 1.8 : 1); ammo -= dt * .11 / (1 + .1 * eff.cool);
-    if (ammo <= 0) { ammo = 0; ammoLock = true; toastMsg('OVERHEATED  \u2014  RELEASE!', '#ffb347'); }
+    if (ammo <= 0) { ammo = 0; ammoLock = true; toastMsg('OVERHEATED  \u2014  RELEASE!', '#ffb347'); AU.play('overheat'); }
     while (shotAcc >= 1) {
-      shotAcc -= 1; shots++; muzzle = .06; recoil = 6;
+      shotAcc -= 1; shots++; muzzle = .06; recoil = 6; AU.play('shoot');
       const heavy = upg.heavy > 0, ww = (heavy ? 5 : 2) * (1 + .06 * eff.power);
       for (const ox of (upg.twin > 0 ? [-18, 18] : [0])) {
         if (mobs.length < CAP) mobs.push({ x: cx + ox + rnd(-8, 8), y: CANNON_Y - 50, vx: rnd(-25, 25) + ox * 1.2, t: 0, w: ww, h: heavy ? 1 : 0, g: 0, j: rnd(-14, 14), pcd: false, dead: false });
@@ -643,7 +776,7 @@ function update(dt) {
     const w = L.wall;
     if (w && !w.open && m.y <= w.y1 + 4 && m.y > w.y0 && m.x > w.x0 && m.x < w.x1) {
       w.count += m.w; m.dead = true;
-      if (w.count >= w.need) { w.count = w.need; w.open = true; shake = .25; burst(270, 400, COL.mob, 24); }
+      if (w.count >= w.need) { w.count = w.need; w.open = true; AU.play('open'); shake = .25; burst(270, 400, COL.mob, 24); }
       continue;
     }
     if (L.blocks) {
@@ -652,7 +785,7 @@ function update(dt) {
         if (b.open) continue;
         if (m.x > b.x - b.w / 2 && m.x < b.x + b.w / 2 && m.y <= b.y + b.h / 2 + 10 && m.y > b.y - b.h / 2) {
           b.count += m.w; b.shake = .1; m.dead = true; hitB = true;
-          if (b.count >= b.need) { b.count = b.need; b.open = true; shake = .2; burst(b.x, b.y, COL.mob, 18); addGem(b.x, b.y); addGem(b.x, b.y); }
+          if (b.count >= b.need) { b.count = b.need; b.open = true; AU.play('open'); shake = .2; burst(b.x, b.y, COL.mob, 18); addGem(b.x, b.y); addGem(b.x, b.y); }
           break;
         }
       }
@@ -664,7 +797,7 @@ function update(dt) {
       const gx = m.x - gd.x, gy = m.y - gd.y;
       if (gx * gx + gy * gy < (gd.r + 10) * (gd.r + 10)) {
         gd.hp -= (m.t ? 3 : 1) * m.w; gd.hit = .12; m.dead = true; hitG = true;
-        if (gd.hp <= 0) { gd.hp = 0; gd.dead = true; shake = .4; burst(gd.x, gd.y, COL.gold, 40); for (let k = 0; k < 4; k++) addGem(gd.x, gd.y); dropOrb(gd.x, gd.y); }
+        if (gd.hp <= 0) { gd.hp = 0; gd.dead = true; AU.play('guard'); shake = .4; burst(gd.x, gd.y, COL.gold, 40); for (let k = 0; k < 4; k++) addGem(gd.x, gd.y); dropOrb(gd.x, gd.y); }
         break;
       }
     }
@@ -716,7 +849,7 @@ function update(dt) {
     }
     if (bruteT <= 0) {
       const D = Math.min(Lv, 24);
-      bruteT = Math.max(13, 20 - D / 3);
+      bruteT = Math.max(13, 20 - D / 3); AU.play('bruteSpawn');
       reds.push({ x: L.hatch.x, y: L.hatch.y, hp: 30 + 8 * D, max: 30 + 8 * D, sp: 38 + D * 1.2, rad: 46, brute: true, dead: false });
     }
   }
@@ -739,15 +872,15 @@ function update(dt) {
     }
     if (r.hp <= 0) {
       r.dead = true; burst(r.x, r.y, r.brute ? COL.gold : COL.foe, r.brute ? 26 : 8);
-      kills++;
+      kills++; AU.play(r.brute ? 'brute' : 'pop');
       if (r.brute) { brutes++; for (let i = 0; i < 3; i++) addGem(r.x, r.y); shake = .2; if (Math.random() < .6) dropOrb(r.x, r.y); } else if (Math.random() < .12) addGem(r.x, r.y);
       continue;
     }
     if (r.y >= CANNON_Y - 34 && Math.abs(r.x - cx) < (r.brute ? 75 : 58)) {
       r.dead = true; shake = .3; burst(cx, CANNON_Y - 20, COL.foe, 14);
-      if (upg.shield > 0) { upg.shield = 0; burst(cx, CANNON_Y - 30, COL.good, 22); toastMsg('SHIELD ABSORBED', COL.good); }
+      if (upg.shield > 0) { upg.shield = 0; burst(cx, CANNON_Y - 30, COL.good, 22); toastMsg('SHIELD ABSORBED', COL.good); AU.play('shield'); }
       else {
-        hull -= r.brute ? 3 : 1; flash = .25;
+        hull -= r.brute ? 3 : 1; flash = .25; AU.play('hit');
         if (hull <= 0) { hull = 0; state = 'dead'; firing = false; save.gems = gems; persist(); }
       }
     }
@@ -755,7 +888,7 @@ function update(dt) {
   mobs = mobs.filter(m => !m.dead && m.w > .02);
   reds = reds.filter(r => !r.dead);
   if (L.hp <= 0 && state === 'play') {
-    L.hp = 0; state = 'won'; shake = .5; firing = false; onWin();
+    L.hp = 0; state = 'won'; shake = .5; firing = false; onWin(); AU.play('boom', true); setTimeout(() => AU.play('win'), 450);
     reds.forEach(r => burst(r.x, r.y, COL.foe, 6)); reds = [];
     burst(L.base.x, L.base.y, COL.gold, 60);
     for (let i = 0; i < 8; i++) addGem(L.base.x + rnd(-30, 30), L.base.y);
@@ -1198,8 +1331,8 @@ function drawAura() {
 function render() {
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(bg, 0, 0);
   ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
-  if (state === 'menu') { drawMenu(); return; }
-  if (state === 'shop') { drawShop(); return; }
+  if (state === 'menu') { drawMenu(); drawMute(); return; }
+  if (state === 'shop') { drawShop(); drawMute(); return; }
   ctx.save();
   if (shake > 0) ctx.translate(rnd(-5, 5) * shake * 3, rnd(-5, 5) * shake * 3);
   drawBase();
@@ -1238,7 +1371,7 @@ function render() {
   }
   ctx.restore();
   if (flash > 0) { ctx.fillStyle = `rgba(255,61,90,${flash * .8})`; ctx.fillRect(0, 0, W, H); }
-  drawHUD();
+  drawHUD(); drawMute();
   btns = {};
   if (state === 'play' && L.n === 1) {
     if (tut === 0) bubble(33, 665, 350, 104, [[{ t: 'Hold to shoot', c: '#1faa45' }, { t: ' as many' }], [{ t: 'mobs as possible!' }]], 'happy', 210);
@@ -1283,8 +1416,19 @@ function render() {
 const keys = {};
 function logical(e) { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H }; }
 const inb = (p, b) => b && p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3];
+const muteRect = () => state === 'play' || state === 'dead' || state === 'won' ? [466, 58, 520, 100] : [466, 20, 520, 62];
+function drawMute() {
+  const r = muteRect(), x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2;
+  ctx.fillStyle = 'rgba(8,10,34,.78)'; rr(r[0], r[1], r[2] - r[0], r[3] - r[1], 14); ctx.fill();
+  ctx.fillStyle = '#cfe0ff'; ctx.beginPath(); ctx.moveTo(x - 12, y - 5); ctx.lineTo(x - 6, y - 5); ctx.lineTo(x + 1, y - 11); ctx.lineTo(x + 1, y + 11); ctx.lineTo(x - 6, y + 5); ctx.lineTo(x - 12, y + 5); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#cfe0ff'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  if (AU.muted) { ctx.beginPath(); ctx.moveTo(x + 6, y - 6); ctx.lineTo(x + 16, y + 6); ctx.moveTo(x + 16, y - 6); ctx.lineTo(x + 6, y + 6); ctx.stroke(); }
+  else { ctx.beginPath(); ctx.arc(x + 2, y, 8, -.9, .9); ctx.stroke(); ctx.beginPath(); ctx.arc(x + 2, y, 14, -.9, .9); ctx.stroke(); }
+}
 cv.addEventListener('pointerdown', e => {
-  const p = logical(e); cv.focus({ preventScroll: true });
+  const p = logical(e); cv.focus({ preventScroll: true }); AU.init();
+  if (inb(p, muteRect())) { AU.toggle(); return; }
+  if (state === 'menu' || state === 'shop' || state === 'won' || state === 'dead') AU.play('click');
   if (state === 'shop') { shopClick(logical(e)); return; }
   if (state === 'menu') {
     const tile = (btns.tiles || []).find(q => inb(p, q.r));
@@ -1312,7 +1456,7 @@ cv.addEventListener('pointerdown', e => {
 });
 cv.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' || firing) tx = logical(e).x; });
 ['pointerup', 'pointercancel'].forEach(n => cv.addEventListener(n, () => { firing = false; }));
-addEventListener('keydown', e => { if (e.key === 'Escape' && state !== 'menu') openMenu(); keys[e.key.length === 1 ? e.key.toLowerCase() : e.key] = true; if ([' ', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault(); });
+addEventListener('keydown', e => { AU.init(); if (e.key === 'm' || e.key === 'M') AU.toggle(); if (e.key === 'Escape' && state !== 'menu') openMenu(); keys[e.key.length === 1 ? e.key.toLowerCase() : e.key] = true; if ([' ', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault(); });
 addEventListener('keyup', e => { keys[e.key.length === 1 ? e.key.toLowerCase() : e.key] = false; });
 addEventListener('blur', () => { firing = false; for (const k in keys) keys[k] = false; });
 
